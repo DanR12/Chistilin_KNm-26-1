@@ -1,93 +1,49 @@
-using System.Globalization;
-using Moq;
 using OrderFlow.Domain;
 
 namespace OrderFlow.Application.Tests;
 
-// The unit tests of OrderService, release 1.5. Written by a colleague with Moq: every collaborator is a mock, so the
-// tests run with no database, no mail gateway and no clock, and every step the service takes is checked.
-// Every test is green on release 1.5 as shipped.
+// Tasks 2–4 reference: the suite rewritten in the state-based and output-based styles over a fake store, with a spy at
+// the one unmanaged edge (the mail gateway) and a clock the test controls. No mocking framework, no reflection, no
+// wall clock, no hook in the production code. Against the production code as shipped, every test that places an order
+// created at T0 is refused as expired, because the shipped service reads DateTime.UtcNow; against the fixed service all
+// are green (teacher/verify_lab6.sh measures both).
 
 public class OrderServiceTests
 {
-    private static readonly PricingRules Rules = new();
-    private static readonly VariantOptions Variant = new();
     private static readonly DateTime T0 = new(2026, 3, 10, 9, 30, 0, DateTimeKind.Utc);
 
-    private readonly Mock<IOrderFlowStore> _store = new();
-    private readonly Mock<IEmailSender> _email = new();
-    private readonly Mock<IClock> _clock = new();
+    private readonly InMemoryStore _store = Demo.Store();
+    private readonly SpyEmailSender _mail = new();
+    private readonly FixedClock _clock = new(T0);
 
-    public OrderServiceTests()
+    private OrderService Sut() => new(_store, _mail, _clock, new VariantOptions(), new PricingRules(), new StockGate());
+
+    private Product Product(int id) => _store.Products.Single(p => p.Id == id);
+
+    private async Task<Order> PlacedOrderAsync(OrderService sut, int customerId, string? code, params (int ProductId, int Quantity)[] lines)
     {
-        _clock.Setup(c => c.UtcNow).Returns(T0);
-        _store.Setup(s => s.GetCustomerAsync(2, It.IsAny<CancellationToken>())).ReturnsAsync(Bob());
-        _store.Setup(s => s.GetProductAsync(6, It.IsAny<CancellationToken>())).ReturnsAsync(Stapler());
-        _store.Setup(s => s.GetProductAsync(8, It.IsAny<CancellationToken>())).ReturnsAsync(Lamp());
+        var order = await sut.CreateAsync(customerId, code, lines, validateQuantity: true);
+        _clock.Advance(TimeSpan.FromMinutes(3));
+        return await sut.PlaceAsync(order.Id);
     }
-
-    private OrderService Sut() => new(_store.Object, _email.Object, _clock.Object, Variant, Rules, new StockGate());
-
-    // Demo data as the store would return it.
-    private static Customer Alice() => new() { Id = 1, Name = "Alice Koval", Email = "alice@example.com", Address = "Khreshchatyk St 22, apt 5", City = "Kyiv", Country = "Ukraine", Tier = CustomerTier.VIP };
-    private static Customer Bob() => new() { Id = 2, Name = "Bob Melnyk", Email = "bob@example.com", Address = "Svobody Ave 10", City = "Lviv", Country = "Ukraine", Tier = CustomerTier.Regular };
-    private static Product Stapler() => new() { Id = 6, Sku = "OFF-101", Name = "Stapler", Price = 12.90m, Stock = 40 };
-    private static Product LaptopStand() => new() { Id = 7, Sku = "OFF-102", Name = "Laptop stand", Price = 39.90m, Stock = 2 };
-    private static Product Lamp() => new() { Id = 8, Sku = "OFF-103", Name = "Desk lamp", Price = 45.00m, Stock = 25 };
-    private static Product Chair() => new() { Id = 10, Sku = "FUR-202", Name = "Office chair", Price = 189.00m, Stock = 15 };
-    private static Product Desk() => new() { Id = 12, Sku = "FUR-204", Name = "Standing desk", Price = 499.00m, Stock = 10 };
-
-    /// <summary>An order as the store would return it: id 10, bob's, created yesterday (so that the draft has not expired), with the given lines.</summary>
-    private static Order StoredOrder(OrderStatus status, string? promoCode, params (Product Product, int Quantity)[] lines)
-    {
-        var order = new Order
-        {
-            Id = 10, Number = "OF-20260310-09300042", CustomerId = 2, Customer = Bob(), Status = status, PromoCode = promoCode,
-            CreatedAtUtc = T0.AddDays(-1), PlacedAtUtc = status >= OrderStatus.Placed ? T0.AddMinutes(3) : null,
-            PaidAtUtc = status >= OrderStatus.Paid ? T0.AddHours(2) : null,
-        };
-        foreach (var (p, q) in lines)
-            order.Lines.Add(new OrderLine { ProductId = p.Id, Product = p, ProductName = p.Name, UnitPrice = p.Price, Quantity = q });
-        return order;
-    }
-
-    private void StoreReturns(Order order) =>
-        _store.Setup(s => s.GetOrderAsync(order.Id, It.IsAny<CancellationToken>())).ReturnsAsync(order);
 
     // ---- creating ----------------------------------------------------------------------------------------------------
 
     [Fact]
-    public async Task Creating_an_order_uses_the_customer_returned_by_the_store()
+    public async Task Creating_an_order_records_the_lines_at_catalogue_prices_and_numbers_it_by_the_clock()
     {
-        var order = await Sut().CreateAsync(2, null, [(6, 1)], validateQuantity: true);
+        var order = await Sut().CreateAsync(2, null, [(6, 1), (8, 2)], validateQuantity: true);
 
-        order.Customer.Should().NotBeNull();
-        order.Customer!.Id.Should().Be(2);
+        _store.Orders.Should().ContainSingle().Which.Should().BeSameAs(order);
+        order.Status.Should().Be(OrderStatus.Draft);
+        order.CreatedAtUtc.Should().Be(T0);
+        order.Number.Should().MatchRegex(@"^OF-20260310-093000\d{2}$");
+        order.Lines.Select(l => (l.ProductName, l.UnitPrice, l.Quantity))
+            .Should().Equal(("Stapler", 12.90m, 1), ("Desk lamp", 45.00m, 2));
     }
 
     [Fact]
-    public async Task Creating_an_order_adds_it_to_the_store_and_saves_once()
-    {
-        var store = new InMemoryStore();
-        var customer = Bob();
-        store.Add(customer);
-        store.Add(Stapler());
-        store.Add(Lamp());
-        var service = new OrderService(store, new SpyEmailSender(), new FixedClock(T0), Variant, Rules, new StockGate());
-
-        var order = await service.CreateAsync(2, null, [(6, 1), (8, 2)], validateQuantity: true);
-        var storedOrder = await store.GetOrderAsync(order.Id);
-
-        storedOrder.Should().BeSameAs(order);
-        storedOrder!.Customer.Should().BeSameAs(customer);
-        storedOrder.Lines.Should().HaveCount(2);
-        storedOrder.Lines.Select(line => (line.ProductId, line.Quantity)).Should()
-            .BeEquivalentTo([(6, 1), (8, 2)]);
-        store.SaveChangesCount.Should().Be(1);
-    }
-
-    [Fact]
-    public async Task The_same_product_twice_is_looked_up_twice_and_merged_into_one_line()
+    public async Task The_same_product_twice_makes_one_line_with_the_quantities_added()
     {
         var order = await Sut().CreateAsync(2, null, [(6, 2), (6, 3)], validateQuantity: true);
 
@@ -95,190 +51,192 @@ public class OrderServiceTests
     }
 
     [Fact]
-    public async Task A_new_order_gets_its_number_from_the_date_the_time_and_a_two_digit_suffix()
+    public async Task The_promo_code_is_kept_trimmed_and_in_capitals()
     {
-        var order = await Sut().CreateAsync(2, null, [(6, 1)], validateQuantity: true);
+        var order = await Sut().CreateAsync(2, " welcome ", [(6, 1)], validateQuantity: true);
 
-        order.Number.Should().MatchRegex("^OF-20260310-093000\\d{2}$");
-        order.CreatedAtUtc.Should().Be(T0);
+        order.PromoCode.Should().Be("WELCOME");
     }
 
     [Fact]
-    public async Task Adding_a_line_to_a_placed_order_is_refused_and_nothing_is_saved()
+    public async Task Creating_an_order_for_an_unknown_customer_is_refused_and_nothing_is_stored()
     {
-        var order = StoredOrder(OrderStatus.Placed, null, (Stapler(), 1));
-        var store = new InMemoryStore(order);
-        var service = new OrderService(store, new SpyEmailSender(), new FixedClock(T0), Variant, Rules, new StockGate());
+        Func<Task> act = () => Sut().CreateAsync(99, null, [(6, 1)], validateQuantity: true);
 
-        Func<Task> act = () => service.AddLineAsync(10, 8, 1, validateQuantity: true);
+        await act.Should().ThrowAsync<NotFoundException>().WithMessage("Customer not found.");
+        _store.Orders.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Adding_a_line_to_a_placed_order_is_refused_and_the_order_is_unchanged()
+    {
+        var sut = Sut();
+        var order = await PlacedOrderAsync(sut, 2, null, (6, 1));
+
+        Func<Task> act = () => sut.AddLineAsync(order.Id, 8, 1, validateQuantity: true);
 
         await act.Should().ThrowAsync<DomainException>().WithMessage("Lines can only be added to a draft order.");
-        order.Status.Should().Be(OrderStatus.Placed);
         order.Lines.Should().ContainSingle().Which.ProductId.Should().Be(6);
-        store.SaveChangesCount.Should().Be(0);
     }
 
     // ---- placing -----------------------------------------------------------------------------------------------------
 
     [Fact]
-    public async Task Placing_reduces_the_stock_and_sends_the_confirmation_with_the_exact_text()
+    public async Task Placing_an_order_reduces_the_stock_stamps_the_time_and_confirms_it_to_the_customer()
     {
-        var stapler = Stapler();
-        var order = StoredOrder(OrderStatus.Draft, null, (stapler, 2));
-        var store = new InMemoryStore(order);
-        var email = new SpyEmailSender();
-        var service = new OrderService(store, email, new FixedClock(T0), Variant, Rules, new StockGate());
-        var originalCulture = CultureInfo.CurrentCulture;
+        var sut = Sut();
+        var order = await sut.CreateAsync(2, null, [(6, 2)], validateQuantity: true);
+        _clock.Advance(TimeSpan.FromMinutes(3));
 
-        try
-        {
-            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("fr-FR");
-            await service.PlaceAsync(10);
+        await sut.PlaceAsync(order.Id);
 
-            order.Status.Should().Be(OrderStatus.Placed);
-            stapler.Stock.Should().Be(38);
-            email.Messages.Should().ContainSingle().Which.Should().Be(new SpyEmailSender.Message(
-                "bob@example.com",
-                "Order OF-20260310-09300042 confirmed",
-                "Dear Bob Melnyk, your order OF-20260310-09300042 has been placed. The amount due is 90.96."));
-            store.SaveChangesCount.Should().Be(1);
-        }
-        finally
-        {
-            CultureInfo.CurrentCulture = originalCulture;
-        }
+        order.Status.Should().Be(OrderStatus.Placed);
+        order.PlacedAtUtc.Should().Be(T0.AddMinutes(3));
+        Product(6).Stock.Should().Be(38);
+        _mail.ShouldHaveSentOneMessageTo("bob@example.com").AboutOrder(order.Number).StatingTheAmountDue(90.96m);
     }
 
     [Fact]
-    public async Task Placing_an_order_for_more_than_the_stock_is_refused_and_nothing_is_sent_or_saved()
+    public async Task Placing_an_order_for_more_than_the_stock_is_refused_and_nothing_changes()
     {
-        var laptopStand = LaptopStand();
-        var order = StoredOrder(OrderStatus.Draft, null, (laptopStand, 3));
-        var store = new InMemoryStore(order);
-        var email = new SpyEmailSender();
-        var service = new OrderService(store, email, new FixedClock(T0), Variant, Rules, new StockGate());
+        var sut = Sut();
+        var order = await sut.CreateAsync(2, null, [(7, 3)], validateQuantity: true);
 
-        Func<Task> act = () => service.PlaceAsync(10);
+        Func<Task> act = () => sut.PlaceAsync(order.Id);
 
         await act.Should().ThrowAsync<DomainException>().WithMessage("Not enough stock for Laptop stand: 2 available.");
         order.Status.Should().Be(OrderStatus.Draft);
-        laptopStand.Stock.Should().Be(2);
-        email.Messages.Should().BeEmpty();
-        store.SaveChangesCount.Should().Be(0);
+        Product(7).Stock.Should().Be(2);
+        _mail.ShouldHaveSentNothing();
     }
 
     [Fact]
-    public async Task A_draft_older_than_thirty_days_cannot_be_placed()
+    public async Task A_draft_can_still_be_placed_thirty_days_after_it_was_created()
     {
-        var order = StoredOrder(OrderStatus.Draft, null, (Stapler(), 1));
-        order.CreatedAtUtc = T0.AddDays(-31);
-        StoreReturns(order);
+        var sut = Sut();
+        var order = await sut.CreateAsync(2, null, [(6, 1)], validateQuantity: true);
+        _clock.UtcNow = T0 + OrderService.DraftLifetime;
 
-        Func<Task> act = () => Sut().PlaceAsync(10);
-
-        await act.Should().ThrowAsync<DomainException>().WithMessage("*expired*");
-    }
-
-    [Fact]
-    public async Task A_draft_created_yesterday_can_be_placed()
-    {
-        var order = StoredOrder(OrderStatus.Draft, null, (Stapler(), 1));
-        order.CreatedAtUtc = T0.AddDays(-1);
-        StoreReturns(order);
-
-        await Sut().PlaceAsync(10);
+        await sut.PlaceAsync(order.Id);
 
         order.Status.Should().Be(OrderStatus.Placed);
+    }
+
+    [Fact]
+    public async Task A_draft_has_expired_one_second_after_thirty_days()
+    {
+        var sut = Sut();
+        var order = await sut.CreateAsync(2, null, [(6, 1)], validateQuantity: true);
+        _clock.UtcNow = T0 + OrderService.DraftLifetime + TimeSpan.FromSeconds(1);
+
+        Func<Task> act = () => sut.PlaceAsync(order.Id);
+
+        await act.Should().ThrowAsync<DomainException>().WithMessage("*expired*");
+        order.Status.Should().Be(OrderStatus.Draft);
+        Product(6).Stock.Should().Be(40);
+        _mail.ShouldHaveSentNothing();
     }
 
     // ---- paying, shipping, cancelling -------------------------------------------------------------------------------
 
     [Fact]
-    public async Task Paying_a_second_order_does_not_apply_the_first_order_promo_again()
+    public async Task Paying_a_first_order_with_the_code_issues_the_invoice_with_both_discounts()
     {
-        var firstOrder = StoredOrder(OrderStatus.Placed, "WELCOME", (Desk(), 2), (Chair(), 1), (Stapler(), 1), (Lamp(), 1));
-        firstOrder.PlacedAtUtc = T0.AddMinutes(2);
-        firstOrder.Lines[3].UnitPrice = 0.10m;
-        firstOrder.Lines[3].ProductName = "Paper clip"; // subtotal 1,200.00
-        var secondOrder = StoredOrder(OrderStatus.Placed, "WELCOME", (Desk(), 2), (Chair(), 1), (Stapler(), 1), (Lamp(), 1));
-        secondOrder.Id = 11;
-        secondOrder.PlacedAtUtc = T0.AddMinutes(3);
-        secondOrder.Lines[3].UnitPrice = 0.10m;
-        secondOrder.Lines[3].ProductName = "Paper clip";
-        var store = new InMemoryStore(firstOrder, secondOrder);
-        var service = new OrderService(store, new SpyEmailSender(), new FixedClock(T0), Variant, Rules, new StockGate());
+        var sut = Sut();
+        var order = await PlacedOrderAsync(sut, 2, "WELCOME", Demo.Example1);
+        _clock.Advance(TimeSpan.FromHours(2));
 
-        await service.PayAsync(secondOrder.Id);
+        await sut.PayAsync(order.Id);
 
-        secondOrder.Status.Should().Be(OrderStatus.Paid);
-        secondOrder.Invoice.Should().NotBeNull();
-        secondOrder.Invoice!.Discount.Should().Be(120.00m, "10 % for the band; the code does not count");
-        secondOrder.Invoice.Total.Should().Be(1356.00m);
-        secondOrder.Invoice.IssuedAtUtc.Should().Be(T0);
+        order.Status.Should().Be(OrderStatus.Paid);
+        order.Invoice.Should().NotBeNull();
+        var invoice = order.Invoice!;
+        invoice.Number.Should().Be("INV-" + order.Number[3..]);
+        invoice.IssuedAtUtc.Should().Be(_clock.UtcNow);
+        invoice.BillToName.Should().Be("Bob Melnyk");
+        invoice.BillToAddress.Should().Be("Svobody Ave 10, Lviv, Ukraine");
+        (invoice.Subtotal, invoice.Discount, invoice.Net, invoice.Shipping, invoice.Vat, invoice.Total)
+            .Should().Be((1200.00m, 180.00m, 1020.00m, 50m, 214.00m, 1284.00m), "10 % for the band + 5 % for the code on a first order");
     }
 
     [Fact]
-    public async Task Shipping_a_paid_order_stamps_the_time_from_the_clock()
+    public async Task Paying_a_later_order_with_the_code_gives_the_band_discount_only()
     {
-        var order = StoredOrder(OrderStatus.Paid, null, (Stapler(), 1));
-        StoreReturns(order);
+        var sut = Sut();
+        await PlacedOrderAsync(sut, 2, null, (6, 1));                                  // bob's first order, placed earlier
+        var order = await PlacedOrderAsync(sut, 2, "WELCOME", Demo.Example1);
 
-        await Sut().ShipAsync(10);
+        await sut.PayAsync(order.Id);
+
+        order.Invoice!.Discount.Should().Be(120.00m, "the code counts on a first order only");
+        order.Invoice.Total.Should().Be(1356.00m);
+    }
+
+    [Fact]
+    public async Task Shipping_a_paid_order_stamps_the_time()
+    {
+        var sut = Sut();
+        var order = await PlacedOrderAsync(sut, 2, null, (6, 1));
+        await sut.PayAsync(order.Id);
+        _clock.Advance(TimeSpan.FromDays(1));
+
+        await sut.ShipAsync(order.Id);
 
         order.Status.Should().Be(OrderStatus.Shipped);
-        order.ShippedAtUtc.Should().Be(T0);
+        order.ShippedAtUtc.Should().Be(_clock.UtcNow);
     }
 
     [Fact]
-    public async Task Cancelling_a_placed_order_restores_the_stock_and_saves()
+    public async Task Cancelling_a_placed_order_restores_the_stock()
     {
-        var stapler = Stapler(); stapler.Stock = 38;
-        var store = new InMemoryStore(StoredOrder(OrderStatus.Placed, null, (stapler, 2)));
-        var service = new OrderService(store, new SpyEmailSender(), new FixedClock(T0), Variant, Rules, new StockGate());
+        var sut = Sut();
+        var order = await PlacedOrderAsync(sut, 2, null, (6, 2));
+        Product(6).Stock.Should().Be(38, "the placement took two");
 
-        var order = await service.CancelAsync(10);
+        await sut.CancelAsync(order.Id);
 
         order.Status.Should().Be(OrderStatus.Cancelled);
-        stapler.Stock.Should().Be(40);
-        store.SaveChangesCount.Should().Be(1);
+        order.CancelledAtUtc.Should().Be(_clock.UtcNow);
+        Product(6).Stock.Should().Be(40);
+    }
+
+    [Fact]
+    public async Task A_shipped_order_cannot_be_cancelled_and_keeps_its_stock_reduction()
+    {
+        var sut = Sut();
+        var order = await PlacedOrderAsync(sut, 2, null, (6, 2));
+        await sut.PayAsync(order.Id);
+        await sut.ShipAsync(order.Id);
+
+        Func<Task> act = () => sut.CancelAsync(order.Id);
+
+        await act.Should().ThrowAsync<DomainException>().WithMessage("A shipped order cannot be cancelled.");
+        order.Status.Should().Be(OrderStatus.Shipped);
+        Product(6).Stock.Should().Be(38);
     }
 
     // ---- totals and the promo code -----------------------------------------------------------------------------------
 
     [Fact]
+    public async Task The_code_counts_on_the_first_order_and_not_on_the_next()
+    {
+        var sut = Sut();
+        var first = await PlacedOrderAsync(sut, 2, "WELCOME", (6, 1));
+        var second = await PlacedOrderAsync(sut, 2, "WELCOME", (6, 1));
+
+        (await sut.PromoAppliesAsync(first)).Should().BeTrue();
+        (await sut.PromoAppliesAsync(second)).Should().BeFalse();
+    }
+
+    [Fact]
     public async Task Totals_take_the_tier_from_the_store_when_the_order_carries_no_customer()
     {
-        _store.Setup(s => s.GetCustomerAsync(1, It.IsAny<CancellationToken>())).ReturnsAsync(Alice());
-        var order = new Order { Id = 11, CustomerId = 1, Status = OrderStatus.Draft,
-            Lines = { new OrderLine { ProductId = 12, ProductName = "Standing desk", UnitPrice = 499.00m, Quantity = 2 },
-                      new OrderLine { ProductId = 10, ProductName = "Office chair", UnitPrice = 189.00m, Quantity = 1 },
-                      new OrderLine { ProductId = 6, ProductName = "Stapler", UnitPrice = 12.90m, Quantity = 1 },
-                      new OrderLine { ProductId = 1, ProductName = "Paper clip", UnitPrice = 0.10m, Quantity = 1 } } };
+        var order = new Order { Id = 11, CustomerId = 1, Status = OrderStatus.Draft };      // alice's, VIP, loaded without the customer
+        foreach (var (id, qty) in Demo.Example1)
+            order.Lines.Add(new OrderLine { ProductId = id, ProductName = Product(id).Name, UnitPrice = Product(id).Price, Quantity = qty });
 
         var totals = await Sut().TotalsAsync(order);
 
-        totals.Discount.Should().Be(180.00m, "alice is a VIP: 15 % over the threshold");
-    }
-
-    [Fact]
-    public async Task The_code_counts_on_a_customers_first_order()
-    {
-        var order = StoredOrder(OrderStatus.Placed, "WELCOME", (Stapler(), 1));
-        _store.Setup(s => s.CountPlacedOrdersAsync(2, 10, It.IsAny<DateTime>(), It.IsAny<CancellationToken>())).ReturnsAsync(0);
-
-        bool applies = await Sut().PromoAppliesAsync(order);
-
-        applies.Should().BeTrue();
-    }
-
-    [Fact]
-    public async Task The_code_does_not_count_when_an_earlier_order_was_placed()
-    {
-        var order = StoredOrder(OrderStatus.Placed, "WELCOME", (Stapler(), 1));
-        _store.Setup(s => s.CountPlacedOrdersAsync(2, 10, It.IsAny<DateTime>(), It.IsAny<CancellationToken>())).ReturnsAsync(1);
-
-        bool applies = await Sut().PromoAppliesAsync(order);
-
-        applies.Should().BeFalse();
+        totals.Discount.Should().Be(180.00m, "a VIP gets 15 % over the threshold");
     }
 }

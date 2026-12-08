@@ -24,13 +24,12 @@ public sealed class Basket
     public decimal Subtotal => _lines.Sum(l => l.UnitPrice * l.Quantity);
 
     /// <summary>Adds a quantity of a product. A product already in the basket gets the quantity added to its line.</summary>
-    /// <param name="product">The product from the catalogue. Must not be null or have a negative price.</param>
+    /// <param name="product">The product from the catalogue. Must not be null.</param>
     /// <param name="quantity">The number of items to add. Must be at least 1.</param>
     /// <remarks>Afterwards the product has a line in the basket and the item count has grown by <paramref name="quantity"/>.</remarks>
     public void Add(Product product, int quantity)
     {
         ArgumentNullException.ThrowIfNull(product);                     // pre-condition: a null product is the caller's bug
-        ArgumentOutOfRangeException.ThrowIfNegative(product.Price, "product.Price");
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(quantity);    // pre-condition: the API validates it first; repeated here on purpose
         int itemsBefore = ItemCount;
 
@@ -64,17 +63,14 @@ public sealed class Basket
     }
 
     /// <summary>Takes a product's line out of the basket. A product that is not in the basket is already out: nothing happens.</summary>
-    /// <returns><see langword="true"/> if a line was removed; otherwise, <see langword="false"/>.</returns>
-    public bool Remove(int productId)
+    public void Remove(int productId)
     {
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(productId);
         // A soft return rather than a pre-condition: the quote page may send the same removal twice, and the second
         // one is not an error. (Aniche's basket requires the product to be present; either is a decision, written down.)
-        bool removed = _lines.RemoveAll(l => l.ProductId == productId) > 0;
+        _lines.RemoveAll(l => l.ProductId == productId);
 
         Debug.Assert(_lines.All(l => l.ProductId != productId), "The product is still in the basket.");
         Debug.Assert(Invariant(), "The basket invariant does not hold.");
-        return removed;
     }
 
     /// <summary>The quote of the basket under the given policy, for a customer of the given tier.</summary>

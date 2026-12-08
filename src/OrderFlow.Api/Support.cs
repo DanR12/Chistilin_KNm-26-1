@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Globalization;
 using System.Security.Claims;
 using OrderFlow.Application;
 using OrderFlow.Domain;
@@ -40,7 +39,7 @@ public readonly record struct CurrentUser(string Username, string Role, int? Cus
 
 public static class Money
 {
-    public static string Fmt(decimal v) => v.ToString("0.00", CultureInfo.InvariantCulture);
+    public static string Fmt(decimal v) => v.ToString("0.00");
 }
 
 /// <summary>What the pages show for shipping and total.</summary>

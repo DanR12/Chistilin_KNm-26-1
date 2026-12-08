@@ -27,7 +27,7 @@ public readonly record struct Quote(
     decimal Subtotal, decimal Discount, decimal Net, int Parcels, decimal Shipping, decimal Vat, decimal Total)
 {
     public override string ToString() =>
-        FormattableString.Invariant(
+        string.Create(CultureInfo.InvariantCulture,
             $"Quote {{ Subtotal = {Subtotal:0.00}, Discount = {Discount:0.00}, Net = {Net:0.00}, Parcels = {Parcels}, Shipping = {Shipping:0.##}, Vat = {Vat:0.00}, Total = {Total:0.00} }}");
 }
 

@@ -1,4 +1,3 @@
-using System.Globalization;
 using OrderFlow.Domain;
 
 namespace OrderFlow.Application;
@@ -135,8 +134,7 @@ public sealed class OrderService(IOrderFlowStore store, IEmailSender email, IClo
         {
             var totals = await TotalsAsync(order, ct);
             await email.SendAsync(customer.Email, $"Order {order.Number} confirmed",
-                FormattableString.Invariant(
-                    $"Dear {customer.Name}, your order {order.Number} has been placed. The amount due is {totals.Total:0.00}."), ct);
+                $"Dear {customer.Name}, your order {order.Number} has been placed. The amount due is {totals.Total:0.00}.", ct);
         }
     }
 
@@ -185,7 +183,7 @@ public sealed class OrderService(IOrderFlowStore store, IEmailSender email, IClo
             throw new DomainException("The order is already cancelled.");
         if (order.Status == OrderStatus.Shipped && !variant.CancelFromAnyStatus)
             throw new DomainException("A shipped order cannot be cancelled.");
-        if (order.Status != OrderStatus.Draft)
+        if (order.Status is OrderStatus.Placed or OrderStatus.Paid or OrderStatus.Shipped)
         {
             foreach (var line in order.Lines)
             {
@@ -229,5 +227,5 @@ public sealed class OrderService(IOrderFlowStore store, IEmailSender email, IClo
         await store.GetOrderAsync(orderId, ct) ?? throw new NotFoundException("Order not found.");
 
     public static string NewNumber(DateTime utc) =>
-        $"OF-{utc:yyyyMMdd}-{utc:HHmmss}{Random.Shared.Next(10, 100):00}";
+        $"OF-{utc:yyyyMMdd}-{utc:HHmmss}{Random.Shared.Next(10, 100)}";
 }
