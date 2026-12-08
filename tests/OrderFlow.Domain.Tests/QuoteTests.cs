@@ -1,4 +1,4 @@
-using FluentAssertions;
+﻿using FluentAssertions;
 using FluentAssertions.Execution;
 using OrderFlow.Domain;
 
@@ -302,3 +302,34 @@ public class QuoteRoundingTests
         quote.Vat.Should().Be(15.01m, because: "20% of (25.025 + 50.00) = 15.005 rounds up to 15.01");
     }
 }
+
+public class QuoteDefensiveAndMutationTests
+{
+    [Fact]
+    public void T45_Calculate_throws_ArgumentNullException_when_lines_collection_is_null()
+    {
+        Action act = () => Quoting.Calculate(null!, CustomerTier.Regular, null, false, Policy.Rules);
+
+        act.Should().Throw<ArgumentNullException>();
+    }
+
+    [Fact]
+    public void T46_Parcels_returns_zero_when_total_quantity_is_zero()
+    {
+        Quoting.Parcels(0, Policy.Rules).Should().Be(0);
+    }
+
+    [Fact]
+    public void T47_Calculate_throws_DomainException_when_unit_price_is_negative()
+    {
+        var lines = new List<OrderLine>
+        {
+            new() { ProductName = "Broken Item", UnitPrice = -1.00m, Quantity = 1 }
+        };
+
+        Action act = () => Quoting.Calculate(lines, CustomerTier.Regular, null, false, Policy.Rules);
+
+        act.Should().Throw<DomainException>().WithMessage("*Broken Item*");
+    }
+}
+
