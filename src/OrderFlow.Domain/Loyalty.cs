@@ -1,6 +1,6 @@
 namespace OrderFlow.Domain;
 
-/// <summary>Parameters of the loyalty points policy on quotes (release 1.4).</summary>
+/// <summary>Parameters of the loyalty policy (kit/LOYALTY_POLICY.md). The defaults are the home market's.</summary>
 public sealed class LoyaltyRules
 {
     public decimal PointsStep { get; init; } = 10m;
@@ -8,23 +8,20 @@ public sealed class LoyaltyRules
     public int MaxPoints { get; init; } = 500;
 }
 
-/// <summary>Computes loyalty points earned on a quote under <see cref="LoyaltyRules"/>.</summary>
+/// <summary>The loyalty points a quote earns (release 1.4; grown test-first in Laboratory Work 5).</summary>
 public static class Loyalty
 {
-    public static int PointsFor(Quote quote, CustomerTier tier, bool promoApplied, LoyaltyRules rules)
+    /// <summary>Rules L1–L5 of the loyalty policy.</summary>
+    /// <param name="quote">The quote of the intended order. Its net amount is never negative.</param>
+    /// <returns>A whole number of points, never negative, at most <see cref="LoyaltyRules.MaxPoints"/>.</returns>
+    public static int PointsFor(Quote quote, CustomerTier tier, bool promoApplied, LoyaltyRules r)
     {
-        ArgumentNullException.ThrowIfNull(rules);
-        ArgumentOutOfRangeException.ThrowIfNegative(quote.Net);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(rules.PointsStep);
-        ArgumentOutOfRangeException.ThrowIfNegative(rules.MaxPoints);
-
+        ArgumentOutOfRangeException.ThrowIfNegative(quote.Net);          // L5: a contract, not a case
         if (promoApplied)
-            return 0;
-
-        int points = (int)(quote.Net / rules.PointsStep);
+            return 0;                                                    // L3
+        int points = (int)(quote.Net / r.PointsStep);                    // L1: full steps only
         if (tier == CustomerTier.VIP)
-            points *= rules.VipMultiplier;
-
-        return Math.Min(points, rules.MaxPoints);
+            points *= r.VipMultiplier;                                   // L2
+        return Math.Min(points, r.MaxPoints);                            // L4: after the multiplier
     }
 }
