@@ -68,4 +68,12 @@ public class LoyaltyTests
         int points = Loyalty.PointsFor(quote, CustomerTier.VIP, promoApplied: false, Policy.Loyalty);
         points.Should().Be(Policy.Loyalty.MaxPoints);
     }
+
+    [Fact]
+    public void T9_Negative_net_amount_throws_ArgumentOutOfRangeException()
+    {
+        var invalidQuote = new Quote(0m, 0m, -0.01m, 0, 0m, 0m, 0m);
+        Action act = () => Loyalty.PointsFor(invalidQuote, CustomerTier.Regular, promoApplied: false, Policy.Loyalty);
+        act.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("quote.Net");
+    }
 }
