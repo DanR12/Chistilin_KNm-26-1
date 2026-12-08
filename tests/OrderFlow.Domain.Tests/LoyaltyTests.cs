@@ -44,4 +44,12 @@ public class LoyaltyTests
         int points = Loyalty.PointsFor(quote, CustomerTier.VIP, promoApplied: false, Policy.Loyalty);
         points.Should().Be(2 * Policy.Loyalty.VipMultiplier);
     }
+
+    [Fact]
+    public void T6_Order_with_applied_promo_code_earns_zero_points()
+    {
+        var quote = QuoteWithNet(1000.00m);
+        int points = Loyalty.PointsFor(quote, CustomerTier.VIP, promoApplied: true, Policy.Loyalty);
+        points.Should().Be(0);
+    }
 }
