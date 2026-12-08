@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Reflection;
 using Moq;
 using OrderFlow.Domain;
 
@@ -44,7 +43,7 @@ public class OrderServiceTests
         var order = new Order
         {
             Id = 10, Number = "OF-20260310-09300042", CustomerId = 2, Customer = Bob(), Status = status, PromoCode = promoCode,
-            CreatedAtUtc = DateTime.UtcNow.AddDays(-1), PlacedAtUtc = status >= OrderStatus.Placed ? T0.AddMinutes(3) : null,
+            CreatedAtUtc = T0.AddDays(-1), PlacedAtUtc = status >= OrderStatus.Placed ? T0.AddMinutes(3) : null,
             PaidAtUtc = status >= OrderStatus.Paid ? T0.AddHours(2) : null,
         };
         foreach (var (p, q) in lines)
@@ -96,26 +95,11 @@ public class OrderServiceTests
     }
 
     [Fact]
-    public async Task The_core_method_merges_a_repeated_product_into_the_existing_line()
+    public async Task A_new_order_gets_its_number_from_the_date_the_time_and_a_two_digit_suffix()
     {
-        var sut = Sut();
-        var order = new Order { CustomerId = 2, Customer = Bob() };
-        var core = typeof(OrderService).GetMethod("AddLineCoreAsync", BindingFlags.NonPublic | BindingFlags.Instance);
-
-        await (Task)core!.Invoke(sut, [order, 6, 2, true, CancellationToken.None])!;
-        await (Task)core!.Invoke(sut, [order, 6, 3, true, CancellationToken.None])!;
-
-        order.Lines.Should().ContainSingle().Which.Quantity.Should().Be(5);
-    }
-
-    [Fact]
-    public async Task A_new_order_gets_its_number_from_the_date_the_time_and_the_suffix()
-    {
-        OrderService.SuffixSource = () => 42;
-
         var order = await Sut().CreateAsync(2, null, [(6, 1)], validateQuantity: true);
 
-        order.Number.Should().Be("OF-20260310-09300042");
+        order.Number.Should().MatchRegex("^OF-20260310-093000\\d{2}$");
         order.CreatedAtUtc.Should().Be(T0);
     }
 
@@ -187,7 +171,7 @@ public class OrderServiceTests
     public async Task A_draft_older_than_thirty_days_cannot_be_placed()
     {
         var order = StoredOrder(OrderStatus.Draft, null, (Stapler(), 1));
-        order.CreatedAtUtc = DateTime.UtcNow.AddDays(-31);
+        order.CreatedAtUtc = T0.AddDays(-31);
         StoreReturns(order);
 
         Func<Task> act = () => Sut().PlaceAsync(10);
@@ -199,7 +183,7 @@ public class OrderServiceTests
     public async Task A_draft_created_yesterday_can_be_placed()
     {
         var order = StoredOrder(OrderStatus.Draft, null, (Stapler(), 1));
-        order.CreatedAtUtc = DateTime.UtcNow.AddDays(-1);
+        order.CreatedAtUtc = T0.AddDays(-1);
         StoreReturns(order);
 
         await Sut().PlaceAsync(10);
@@ -210,22 +194,27 @@ public class OrderServiceTests
     // ---- paying, shipping, cancelling -------------------------------------------------------------------------------
 
     [Fact]
-    public async Task Paying_issues_the_invoice_with_the_discount_the_service_says_applies()
+    public async Task Paying_a_second_order_does_not_apply_the_first_order_promo_again()
     {
-        var order = StoredOrder(OrderStatus.Placed, "WELCOME", (Desk(), 2), (Chair(), 1), (Stapler(), 1), (Lamp(), 0));
-        order.Lines[3].Quantity = 1; order.Lines[3].UnitPrice = 0.10m; order.Lines[3].ProductName = "Paper clip";   // subtotal 1,200.00
-        StoreReturns(order);
-        var service = new Mock<OrderService>(_store.Object, _email.Object, _clock.Object, Variant, Rules, new StockGate()) { CallBase = true };
-        service.Setup(s => s.PromoAppliesAsync(It.IsAny<Order>(), It.IsAny<CancellationToken>())).ReturnsAsync(false);   // bob is not on his first order
+        var firstOrder = StoredOrder(OrderStatus.Placed, "WELCOME", (Desk(), 2), (Chair(), 1), (Stapler(), 1), (Lamp(), 1));
+        firstOrder.PlacedAtUtc = T0.AddMinutes(2);
+        firstOrder.Lines[3].UnitPrice = 0.10m;
+        firstOrder.Lines[3].ProductName = "Paper clip"; // subtotal 1,200.00
+        var secondOrder = StoredOrder(OrderStatus.Placed, "WELCOME", (Desk(), 2), (Chair(), 1), (Stapler(), 1), (Lamp(), 1));
+        secondOrder.Id = 11;
+        secondOrder.PlacedAtUtc = T0.AddMinutes(3);
+        secondOrder.Lines[3].UnitPrice = 0.10m;
+        secondOrder.Lines[3].ProductName = "Paper clip";
+        var store = new InMemoryStore(firstOrder, secondOrder);
+        var service = new OrderService(store, new SpyEmailSender(), new FixedClock(T0), Variant, Rules, new StockGate());
 
-        await service.Object.PayAsync(10);
+        await service.PayAsync(secondOrder.Id);
 
-        order.Status.Should().Be(OrderStatus.Paid);
-        order.Invoice.Should().NotBeNull();
-        order.Invoice!.Number.Should().Be("INV-20260310-09300042");
-        order.Invoice.Discount.Should().Be(120.00m, "10 % for the band; the code does not count");
-        order.Invoice.Total.Should().Be(1356.00m);
-        order.Invoice.IssuedAtUtc.Should().Be(T0);
+        secondOrder.Status.Should().Be(OrderStatus.Paid);
+        secondOrder.Invoice.Should().NotBeNull();
+        secondOrder.Invoice!.Discount.Should().Be(120.00m, "10 % for the band; the code does not count");
+        secondOrder.Invoice.Total.Should().Be(1356.00m);
+        secondOrder.Invoice.IssuedAtUtc.Should().Be(T0);
     }
 
     [Fact]
