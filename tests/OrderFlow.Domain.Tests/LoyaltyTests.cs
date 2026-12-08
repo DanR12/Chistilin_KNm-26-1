@@ -36,4 +36,12 @@ public class LoyaltyTests
         int points = Loyalty.PointsFor(quote, CustomerTier.VIP, promoApplied: false, Policy.Loyalty);
         points.Should().Be(0);
     }
+
+    [Fact]
+    public void T5_VIP_customer_earns_VipMultiplier_times_base_points()
+    {
+        var quote = QuoteWithNet(Policy.Loyalty.PointsStep * 2 + 12.50m);
+        int points = Loyalty.PointsFor(quote, CustomerTier.VIP, promoApplied: false, Policy.Loyalty);
+        points.Should().Be(2 * Policy.Loyalty.VipMultiplier);
+    }
 }
