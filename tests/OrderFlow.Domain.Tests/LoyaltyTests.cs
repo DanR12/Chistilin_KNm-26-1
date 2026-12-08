@@ -12,4 +12,12 @@ public class LoyaltyTests
         int points = Loyalty.PointsFor(default, CustomerTier.Regular, promoApplied: false, Policy.Loyalty);
         points.Should().Be(0);
     }
+
+    [Fact]
+    public void T2_One_full_step_of_net_amount_earns_one_point()
+    {
+        var quote = QuoteWithNet(Policy.Loyalty.PointsStep);
+        int points = Loyalty.PointsFor(quote, CustomerTier.Regular, promoApplied: false, Policy.Loyalty);
+        points.Should().Be(1);
+    }
 }
