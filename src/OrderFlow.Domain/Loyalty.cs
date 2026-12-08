@@ -9,5 +9,6 @@ public sealed class LoyaltyRules
 
 public static class Loyalty
 {
-    public static int PointsFor(Quote quote, CustomerTier tier, bool promoApplied, LoyaltyRules rules) => 0;
+    public static int PointsFor(Quote quote, CustomerTier tier, bool promoApplied, LoyaltyRules rules) =>
+        (int)(quote.Net / rules.PointsStep);
 }
