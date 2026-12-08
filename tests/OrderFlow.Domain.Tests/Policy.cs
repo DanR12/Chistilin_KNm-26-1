@@ -16,4 +16,13 @@ public static class Policy
         ParcelSize = new[] { 10, 12, 15, 20, 25, 30 }[(n - 1) % 6],
         FreeShippingThreshold = new[] { 1500m, 2000m, 2500m }[(n - 1) % 3],
     };
+
+    public static LoyaltyRules Loyalty => LoyaltyFor(Number);
+
+    public static LoyaltyRules LoyaltyFor(int n) => new()
+    {
+        PointsStep = new[] { 10m, 20m, 25m, 40m, 50m }[(n - 1) % 5],
+        VipMultiplier = new[] { 2, 3 }[(n - 1) % 2],
+        MaxPoints = new[] { 300, 500, 1000 }[(n - 1) % 3],
+    };
 }
