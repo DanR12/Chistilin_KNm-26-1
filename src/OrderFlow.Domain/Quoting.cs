@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 
 namespace OrderFlow.Domain;
 
@@ -23,7 +24,12 @@ public sealed class QuoteRules
 
 /// <summary>The amounts of a quote. An order without lines has an empty quote: every amount is zero.</summary>
 public readonly record struct Quote(
-    decimal Subtotal, decimal Discount, decimal Net, int Parcels, decimal Shipping, decimal Vat, decimal Total);
+    decimal Subtotal, decimal Discount, decimal Net, int Parcels, decimal Shipping, decimal Vat, decimal Total)
+{
+    public override string ToString() =>
+        FormattableString.Invariant(
+            $"Quote {{ Subtotal = {Subtotal:0.00}, Discount = {Discount:0.00}, Net = {Net:0.00}, Parcels = {Parcels}, Shipping = {Shipping:0.##}, Vat = {Vat:0.00}, Total = {Total:0.00} }}");
+}
 
 /// <summary>The quote engine: applies the commercial policy of release 1.3 to a list of lines.</summary>
 public static class Quoting

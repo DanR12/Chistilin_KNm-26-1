@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using OrderFlow.Domain;
@@ -70,8 +71,18 @@ public class SuiteA_StructuralTests
 
         OrderFlow.Domain.Quote quote = Quoting.Calculate(lines, CustomerTier.Regular, "WELCOME", isFirstOrder: true, Rules);
 
-        quote.ToString().Should().Be(
-            "Quote { Subtotal = 1200.00, Discount = 180.00, Net = 1020.00, Parcels = 1, Shipping = 50, Vat = 214.00, Total = 1284.00 }");
+        var originalCulture = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("fr-FR");
+
+            quote.ToString().Should().Be(
+                "Quote { Subtotal = 1200.00, Discount = 180.00, Net = 1020.00, Parcels = 1, Shipping = 50, Vat = 214.00, Total = 1284.00 }");
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = originalCulture;
+        }
     }
 
     private static string ThisFile([CallerFilePath] string path = "") => path;
