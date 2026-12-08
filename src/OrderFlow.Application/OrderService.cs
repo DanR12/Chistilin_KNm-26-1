@@ -1,3 +1,4 @@
+using System.Globalization;
 using OrderFlow.Domain;
 
 namespace OrderFlow.Application;
@@ -138,7 +139,8 @@ public class OrderService(IOrderFlowStore store, IEmailSender email, IClock cloc
         {
             var totals = await TotalsAsync(order, ct);
             await email.SendAsync(customer.Email, $"Order {order.Number} confirmed",
-                $"Dear {customer.Name}, your order {order.Number} has been placed. The amount due is {totals.Total:0.00}.", ct);
+                FormattableString.Invariant(
+                    $"Dear {customer.Name}, your order {order.Number} has been placed. The amount due is {totals.Total:0.00}."), ct);
         }
     }
 

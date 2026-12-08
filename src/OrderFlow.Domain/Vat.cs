@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace OrderFlow.Domain;
 
 /// <summary>
@@ -56,6 +58,6 @@ public sealed class AllowanceVat(decimal rate = 0.20m, decimal allowance = 2_000
 {
     public decimal Rate => rate;
     public decimal Allowance => allowance;
-    public override string Name => $"VAT {rate * 100:0} % over an allowance of {allowance:0.00}";
+    public override string Name => FormattableString.Invariant($"VAT {rate * 100:0} % over an allowance of {allowance:0.00}");
     public override decimal VatFor(decimal taxable) => Math.Max(0m, taxable - allowance) * rate;
 }

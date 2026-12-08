@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Reflection;
 using Moq;
 using OrderFlow.Domain;
@@ -57,22 +58,33 @@ public class OrderServiceTests
     // ---- creating ----------------------------------------------------------------------------------------------------
 
     [Fact]
-    public async Task Creating_an_order_asks_the_store_for_the_customer_exactly_once()
+    public async Task Creating_an_order_uses_the_customer_returned_by_the_store()
     {
-        await Sut().CreateAsync(2, null, [(6, 1)], validateQuantity: true);
+        var order = await Sut().CreateAsync(2, null, [(6, 1)], validateQuantity: true);
 
-        _store.Verify(s => s.GetCustomerAsync(2, It.IsAny<CancellationToken>()), Times.Once);
+        order.Customer.Should().NotBeNull();
+        order.Customer!.Id.Should().Be(2);
     }
 
     [Fact]
     public async Task Creating_an_order_adds_it_to_the_store_and_saves_once()
     {
-        var order = await Sut().CreateAsync(2, null, [(6, 1), (8, 2)], validateQuantity: true);
+        var store = new InMemoryStore();
+        var customer = Bob();
+        store.Add(customer);
+        store.Add(Stapler());
+        store.Add(Lamp());
+        var service = new OrderService(store, new SpyEmailSender(), new FixedClock(T0), Variant, Rules, new StockGate());
 
-        _store.Verify(s => s.Add(order), Times.Once);
-        _store.Verify(s => s.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
-        _store.Verify(s => s.GetProductAsync(6, It.IsAny<CancellationToken>()), Times.Once);
-        _store.Verify(s => s.GetProductAsync(8, It.IsAny<CancellationToken>()), Times.Once);
+        var order = await service.CreateAsync(2, null, [(6, 1), (8, 2)], validateQuantity: true);
+        var storedOrder = await store.GetOrderAsync(order.Id);
+
+        storedOrder.Should().BeSameAs(order);
+        storedOrder!.Customer.Should().BeSameAs(customer);
+        storedOrder.Lines.Should().HaveCount(2);
+        storedOrder.Lines.Select(line => (line.ProductId, line.Quantity)).Should()
+            .BeEquivalentTo([(6, 1), (8, 2)]);
+        store.SaveChangesCount.Should().Be(1);
     }
 
     [Fact]
@@ -80,7 +92,6 @@ public class OrderServiceTests
     {
         var order = await Sut().CreateAsync(2, null, [(6, 2), (6, 3)], validateQuantity: true);
 
-        _store.Verify(s => s.GetProductAsync(6, It.IsAny<CancellationToken>()), Times.Exactly(2));
         order.Lines.Should().ContainSingle().Which.Quantity.Should().Be(5);
     }
 
@@ -111,66 +122,65 @@ public class OrderServiceTests
     [Fact]
     public async Task Adding_a_line_to_a_placed_order_is_refused_and_nothing_is_saved()
     {
-        StoreReturns(StoredOrder(OrderStatus.Placed, null, (Stapler(), 1)));
+        var order = StoredOrder(OrderStatus.Placed, null, (Stapler(), 1));
+        var store = new InMemoryStore(order);
+        var service = new OrderService(store, new SpyEmailSender(), new FixedClock(T0), Variant, Rules, new StockGate());
 
-        Func<Task> act = () => Sut().AddLineAsync(10, 8, 1, validateQuantity: true);
+        Func<Task> act = () => service.AddLineAsync(10, 8, 1, validateQuantity: true);
 
         await act.Should().ThrowAsync<DomainException>().WithMessage("Lines can only be added to a draft order.");
-        _store.Verify(s => s.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+        order.Status.Should().Be(OrderStatus.Placed);
+        order.Lines.Should().ContainSingle().Which.ProductId.Should().Be(6);
+        store.SaveChangesCount.Should().Be(0);
     }
 
     // ---- placing -----------------------------------------------------------------------------------------------------
 
     [Fact]
-    public async Task Placing_talks_to_the_store_the_gateway_and_the_store_again_in_that_order()
-    {
-        var order = new Order
-        {
-            Id = 10, Number = "OF-20260310-09300042", CustomerId = 2, Status = OrderStatus.Draft, CreatedAtUtc = DateTime.UtcNow.AddDays(-1),
-            Lines = { new OrderLine { ProductId = 6, ProductName = "Stapler", UnitPrice = 12.90m, Quantity = 2 } },
-        };
-        var store = new Mock<IOrderFlowStore>();          // fresh mocks: the sequence below is their only set-up
-        var email = new Mock<IEmailSender>();
-        var sequence = new MockSequence();
-        store.InSequence(sequence).Setup(s => s.GetOrderAsync(10, It.IsAny<CancellationToken>())).ReturnsAsync(order);
-        store.InSequence(sequence).Setup(s => s.GetProductAsync(6, It.IsAny<CancellationToken>())).ReturnsAsync(Stapler());
-        store.InSequence(sequence).Setup(s => s.GetCustomerAsync(2, It.IsAny<CancellationToken>())).ReturnsAsync(Bob());
-        email.InSequence(sequence).Setup(e => e.SendAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .Returns(Task.CompletedTask);
-        store.InSequence(sequence).Setup(s => s.SaveChangesAsync(It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
-        var sut = new OrderService(store.Object, email.Object, _clock.Object, Variant, Rules, new StockGate());
-
-        await sut.PlaceAsync(10);
-
-        order.Status.Should().Be(OrderStatus.Placed);
-        email.Verify(e => e.SendAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
-        store.Verify(s => s.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
-    }
-
-    [Fact]
     public async Task Placing_reduces_the_stock_and_sends_the_confirmation_with_the_exact_text()
     {
         var stapler = Stapler();
-        StoreReturns(StoredOrder(OrderStatus.Draft, null, (stapler, 2)));
+        var order = StoredOrder(OrderStatus.Draft, null, (stapler, 2));
+        var store = new InMemoryStore(order);
+        var email = new SpyEmailSender();
+        var service = new OrderService(store, email, new FixedClock(T0), Variant, Rules, new StockGate());
+        var originalCulture = CultureInfo.CurrentCulture;
 
-        await Sut().PlaceAsync(10);
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("fr-FR");
+            await service.PlaceAsync(10);
 
-        stapler.Stock.Should().Be(38);
-        _email.Verify(e => e.SendAsync("bob@example.com", "Order OF-20260310-09300042 confirmed",
-            "Dear Bob Melnyk, your order OF-20260310-09300042 has been placed. The amount due is 90.96.",
-            It.IsAny<CancellationToken>()), Times.Once);
+            order.Status.Should().Be(OrderStatus.Placed);
+            stapler.Stock.Should().Be(38);
+            email.Messages.Should().ContainSingle().Which.Should().Be(new SpyEmailSender.Message(
+                "bob@example.com",
+                "Order OF-20260310-09300042 confirmed",
+                "Dear Bob Melnyk, your order OF-20260310-09300042 has been placed. The amount due is 90.96."));
+            store.SaveChangesCount.Should().Be(1);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = originalCulture;
+        }
     }
 
     [Fact]
     public async Task Placing_an_order_for_more_than_the_stock_is_refused_and_nothing_is_sent_or_saved()
     {
-        StoreReturns(StoredOrder(OrderStatus.Draft, null, (LaptopStand(), 3)));
+        var laptopStand = LaptopStand();
+        var order = StoredOrder(OrderStatus.Draft, null, (laptopStand, 3));
+        var store = new InMemoryStore(order);
+        var email = new SpyEmailSender();
+        var service = new OrderService(store, email, new FixedClock(T0), Variant, Rules, new StockGate());
 
-        Func<Task> act = () => Sut().PlaceAsync(10);
+        Func<Task> act = () => service.PlaceAsync(10);
 
         await act.Should().ThrowAsync<DomainException>().WithMessage("Not enough stock for Laptop stand: 2 available.");
-        _email.Verify(e => e.SendAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
-        _store.Verify(s => s.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
+        order.Status.Should().Be(OrderStatus.Draft);
+        laptopStand.Stock.Should().Be(2);
+        email.Messages.Should().BeEmpty();
+        store.SaveChangesCount.Should().Be(0);
     }
 
     [Fact]
@@ -234,14 +244,14 @@ public class OrderServiceTests
     public async Task Cancelling_a_placed_order_restores_the_stock_and_saves()
     {
         var stapler = Stapler(); stapler.Stock = 38;
-        var order = StoredOrder(OrderStatus.Placed, null, (stapler, 2));
-        StoreReturns(order);
+        var store = new InMemoryStore(StoredOrder(OrderStatus.Placed, null, (stapler, 2)));
+        var service = new OrderService(store, new SpyEmailSender(), new FixedClock(T0), Variant, Rules, new StockGate());
 
-        await Sut().CancelAsync(10);
+        var order = await service.CancelAsync(10);
 
         order.Status.Should().Be(OrderStatus.Cancelled);
         stapler.Stock.Should().Be(40);
-        _store.Verify(s => s.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Once);
+        store.SaveChangesCount.Should().Be(1);
     }
 
     // ---- totals and the promo code -----------------------------------------------------------------------------------
@@ -259,7 +269,6 @@ public class OrderServiceTests
         var totals = await Sut().TotalsAsync(order);
 
         totals.Discount.Should().Be(180.00m, "alice is a VIP: 15 % over the threshold");
-        _store.Verify(s => s.GetCustomerAsync(1, It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
