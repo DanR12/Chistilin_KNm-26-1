@@ -11,6 +11,8 @@ public static class Loyalty
 {
     public static int PointsFor(Quote quote, CustomerTier tier, bool promoApplied, LoyaltyRules rules)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(quote.Net);
+
         if (promoApplied)
             return 0;
 
