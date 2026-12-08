@@ -2,7 +2,7 @@ using OrderFlow.Domain;
 
 namespace OrderFlow.Domain.Tests;
 
-/// <summary>The policy parameters of a variant, as in the Laboratory Work 4 handout; release 1.4 ships it with the reviewed quote tests. ORDERFLOW_VARIANT selects the variant (default 1).</summary>
+/// <summary>The policy parameters of a variant: the quote parameters of Laboratory Work 4 and the loyalty parameters of Laboratory Work 5.</summary>
 public static class Policy
 {
     public static int Number =>

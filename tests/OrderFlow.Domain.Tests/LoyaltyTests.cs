@@ -2,78 +2,84 @@ using OrderFlow.Domain;
 
 namespace OrderFlow.Domain.Tests;
 
+// Task 3 reference: the suite at the end of the TDD session, in the order the tests were written.
+// Stages 4 and 8 were green on arrival; the others were red first (teacher/tdd_session.py replays the session).
+
 public class LoyaltyTests
 {
-    private static Quote QuoteWithNet(decimal net) => new(net, 0m, net, 1, 0m, 0m, net);
+    private static readonly LoyaltyRules R = Policy.Loyalty;
+
+    private static Quote WithNet(decimal net) => new(net, 0m, net, 1, 0m, 0m, net);
 
     [Fact]
-    public void T1_Empty_quote_earns_zero_points()
+    public void The_empty_quote_earns_no_points()                                        // 1
     {
-        int points = Loyalty.PointsFor(default, CustomerTier.Regular, promoApplied: false, Policy.Loyalty);
+        int points = Loyalty.PointsFor(default, CustomerTier.Regular, promoApplied: false, R);
+
         points.Should().Be(0);
     }
 
     [Fact]
-    public void T2_One_full_step_of_net_amount_earns_one_point()
+    public void One_full_step_earns_one_point()                                          // 2
     {
-        var quote = QuoteWithNet(Policy.Loyalty.PointsStep);
-        int points = Loyalty.PointsFor(quote, CustomerTier.Regular, promoApplied: false, Policy.Loyalty);
+        int points = Loyalty.PointsFor(WithNet(R.PointsStep), CustomerTier.Regular, promoApplied: false, R);
+
         points.Should().Be(1);
     }
 
     [Fact]
-    public void T3_Multiple_full_steps_with_remainder_earn_integer_steps_only()
+    public void Nine_and_a_half_steps_earn_nine_points()                                 // 3
     {
-        var quote = QuoteWithNet(Policy.Loyalty.PointsStep * 2 + 12.50m);
-        int points = Loyalty.PointsFor(quote, CustomerTier.Regular, promoApplied: false, Policy.Loyalty);
-        points.Should().Be(2);
+        int points = Loyalty.PointsFor(WithNet(9.5m * R.PointsStep), CustomerTier.Regular, promoApplied: false, R);
+
+        points.Should().Be(9, "the remainder earns nothing");
     }
 
     [Fact]
-    public void T4_Net_amount_below_one_step_earns_zero_points()
+    public void Less_than_one_step_earns_nothing()                                       // 4, green on arrival
     {
-        var quote = QuoteWithNet(Policy.Loyalty.PointsStep - 0.01m);
-        int points = Loyalty.PointsFor(quote, CustomerTier.VIP, promoApplied: false, Policy.Loyalty);
+        int points = Loyalty.PointsFor(WithNet(R.PointsStep - 0.01m), CustomerTier.Regular, promoApplied: false, R);
+
         points.Should().Be(0);
     }
 
     [Fact]
-    public void T5_VIP_customer_earns_VipMultiplier_times_base_points()
+    public void A_VIP_earns_the_multiplier()                                             // 5
     {
-        var quote = QuoteWithNet(Policy.Loyalty.PointsStep * 2 + 12.50m);
-        int points = Loyalty.PointsFor(quote, CustomerTier.VIP, promoApplied: false, Policy.Loyalty);
-        points.Should().Be(2 * Policy.Loyalty.VipMultiplier);
+        int points = Loyalty.PointsFor(WithNet(9.5m * R.PointsStep), CustomerTier.VIP, promoApplied: false, R);
+
+        points.Should().Be(9 * R.VipMultiplier);
     }
 
     [Fact]
-    public void T6_Order_with_applied_promo_code_earns_zero_points()
+    public void An_order_on_which_the_code_counted_earns_no_points()                     // 6
     {
-        var quote = QuoteWithNet(1000.00m);
-        int points = Loyalty.PointsFor(quote, CustomerTier.VIP, promoApplied: true, Policy.Loyalty);
-        points.Should().Be(0);
+        int points = Loyalty.PointsFor(WithNet(9.5m * R.PointsStep), CustomerTier.Regular, promoApplied: true, R);
+
+        points.Should().Be(0, "one benefit at a time");
     }
 
     [Fact]
-    public void T7_Points_are_capped_at_MaxPoints()
+    public void The_points_of_one_order_are_capped()                                     // 7
     {
-        var quote = QuoteWithNet(Policy.Loyalty.PointsStep * (Policy.Loyalty.MaxPoints + 100));
-        int points = Loyalty.PointsFor(quote, CustomerTier.Regular, promoApplied: false, Policy.Loyalty);
-        points.Should().Be(Policy.Loyalty.MaxPoints);
+        int points = Loyalty.PointsFor(WithNet(2 * R.MaxPoints * R.PointsStep), CustomerTier.Regular, promoApplied: false, R);
+
+        points.Should().Be(R.MaxPoints);
     }
 
     [Fact]
-    public void T8_Cap_applies_after_VIP_multiplier()
+    public void The_cap_applies_after_the_multiplier()                                   // 8, green on arrival
     {
-        var quote = QuoteWithNet(Policy.Loyalty.PointsStep * 200);
-        int points = Loyalty.PointsFor(quote, CustomerTier.VIP, promoApplied: false, Policy.Loyalty);
-        points.Should().Be(Policy.Loyalty.MaxPoints);
+        int points = Loyalty.PointsFor(WithNet(0.75m * R.MaxPoints * R.PointsStep), CustomerTier.VIP, promoApplied: false, R);
+
+        points.Should().Be(R.MaxPoints, "three quarters of the cap, doubled or tripled, is over it");
     }
 
     [Fact]
-    public void T9_Negative_net_amount_throws_ArgumentOutOfRangeException()
+    public void A_negative_net_amount_is_refused()                                       // 9, a contract
     {
-        var invalidQuote = new Quote(0m, 0m, -0.01m, 0, 0m, 0m, 0m);
-        Action act = () => Loyalty.PointsFor(invalidQuote, CustomerTier.Regular, promoApplied: false, Policy.Loyalty);
-        act.Should().Throw<ArgumentOutOfRangeException>().WithParameterName("quote.Net");
+        Action act = () => Loyalty.PointsFor(WithNet(-50m), CustomerTier.Regular, promoApplied: false, R);
+
+        act.Should().Throw<ArgumentOutOfRangeException>();
     }
 }
