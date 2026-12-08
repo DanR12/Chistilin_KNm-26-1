@@ -52,4 +52,12 @@ public class LoyaltyTests
         int points = Loyalty.PointsFor(quote, CustomerTier.VIP, promoApplied: true, Policy.Loyalty);
         points.Should().Be(0);
     }
+
+    [Fact]
+    public void T7_Points_are_capped_at_MaxPoints()
+    {
+        var quote = QuoteWithNet(Policy.Loyalty.PointsStep * (Policy.Loyalty.MaxPoints + 100));
+        int points = Loyalty.PointsFor(quote, CustomerTier.Regular, promoApplied: false, Policy.Loyalty);
+        points.Should().Be(Policy.Loyalty.MaxPoints);
+    }
 }
